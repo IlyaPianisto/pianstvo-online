@@ -11,9 +11,7 @@ import oplata as oplata
 load_dotenv()
 
 # НАСТРОЙКИ
-remna_url = os.getenv("REMNA_URL")
-remna_token = os.getenv("REMNA_TOKEN")
-bot_token = os.getenv("BOT_TOKEN")
+BOT_TOKEN = os.getenv("BOT_TOKEN")
 
 # Логирование
 logging.basicConfig(format="%(asctime)s - %(name)s - %(levelname)s - %(message)s", level=logging.INFO)
@@ -77,14 +75,10 @@ async def button_handler(update: Update, context: CallbackContext, chat_id: int)
             await query.edit_message_text("Главное меню:", reply_markup=kb_main_menu())
 
 async def cmd_start(update: Update, context: CallbackContext):
-    sdk = RemnawaveSDK(base_url=remna_url, token=remna_token)
-    response = await sdk.users.get_all_users()
     await update.message.reply_text("Здрасьте!", reply_markup=kb_buy_traffic())
-    #for user in response.users:
-    #    await update.message.reply_text(f"Юзер: {user.username}, UUID: {user.uuid}")
 
 def main():
-    app = Application.builder().token(bot_token).build()
+    app = Application.builder().token(BOT_TOKEN).build()
     app.add_handler(CommandHandler("start", cmd_start))
     logger.info("Бот запущен!")
     app.run_polling()

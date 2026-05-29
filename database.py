@@ -18,7 +18,7 @@ def init_db():
         username TEXT NOT NULL,
         money_lost INTEGER DEFAULT 0,
         money_this_month INTEGER DEFAULT 0,
-        date_registry TEXT NOT NULL,
+        date_registry TEXT NOT NULL
         )
         """)
 
@@ -33,7 +33,7 @@ def init_db():
         one_year_cost INTEGER DEFAULT 2200,
         one_gigabyte_cost INTEGER DEFAULT 1.5,
         support_user TEXT NOT NULL,
-        admin_user TEXT NOT NULL DEFAULT "5289269584",
+        admin_user TEXT NOT NULL DEFAULT "5289269584"
                    """)
 
     conn.commit()
@@ -74,7 +74,7 @@ def money_insert(chat_id: str, money_spend: int) -> None:
     new_money_this_month = old_money_this_month + money_spend
 
     conn.execute("""
-        UPDATE INTO users (money_lost, money_this_month) VALUES (?, ?) """,(new_money_lost, new_money_this_month))
+        UPDATE users set (money_lost, money_this_month) VALUES (?, ?) """,(new_money_lost, new_money_this_month))
 
     conn.commit()
     conn.close()
