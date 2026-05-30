@@ -16,6 +16,8 @@ from remnawave.models import (
 
 load_dotenv()
 
+one_gb = 1073741824
+
 remna_url = os.getenv("REMNA_URL")
 remna_token = os.getenv("REMNA_TOKEN")
 
@@ -26,12 +28,18 @@ async def create_user(username_tg: str, telegram_id: int, full_name: str, expire
 
     ALLOWED_EXPIRES = {
         'three_day': now + relativedelta(days=3),
-        'one_week': now + relativedelta(weeks=1),
-        'two_week': now + relativedelta(weeks=2),
         'one_month': now + relativedelta(months=1),
         'three_month': now + relativedelta(months=3),
         'six_month': now + relativedelta(months=6),
         'one_year': now + relativedelta(years=1),
+    }
+
+    traffic_limit = {
+        'three_day': 10*one_gb,
+        'one_month': 70*one_gb,
+        'three_month': 70*one_gb,
+        'six_month': 70*one_gb,
+        'one_year': 70*one_gb,
     }
 
     if expire not in ALLOWED_EXPIRES:
@@ -41,6 +49,8 @@ async def create_user(username_tg: str, telegram_id: int, full_name: str, expire
     base_name = username_tg if username_tg else "user"
     panel_username = f"{base_name}_{telegram_id}"
 
+    chosen_traffic_limit = traffic_limit[expire]
+
     new_user = CreateUserRequestDto(
         username=panel_username,
         telegram_id=telegram_id,
@@ -48,7 +58,7 @@ async def create_user(username_tg: str, telegram_id: int, full_name: str, expire
         expire_at=ALLOWED_EXPIRES[expire],
         active_internal_squads=['55b99846-23d7-4421-9168-6e249948fb6e'],
         hwid_device_limit=0,
-        traffic_limit_bytes=75161927680,
+        traffic_limit_bytes=chosen_traffic_limit,
         traffic_limit_strategy="MONTH",
         description=full_name,
     )
@@ -59,6 +69,14 @@ async def create_user(username_tg: str, telegram_id: int, full_name: str, expire
 
     except Exception as e:
         print(f'ERROR: не получилось создать юзера: {e}')
+        return None
+
+async def get_user(telegram_id: int) -> UserResponseDto | None:
+    try:
+        user: UserResponseDto = await remnawave.users.get_user_by_telegram_id(telegram_id)
+        return user
+    except NotFoundError:
+        print(f"ERROR: Юзер с ТГ ID {telegram_id} не найден.")
         return None
 
 async def extend_user_sub(telegram_id: int, extend_period: str) -> None:
@@ -72,9 +90,6 @@ async def extend_user_sub(telegram_id: int, extend_period: str) -> None:
     base_date = user.expire_at if user.expire_at > now else now
 
     periods = {
-        'three_day': base_date + relativedelta(days=3),
-        'one_week': base_date + relativedelta(weeks=1),
-        'two_week': base_date + relativedelta(weeks=2),
         'one_month': base_date + relativedelta(months=1),
         'three_month': base_date + relativedelta(months=3),
         'six_month': base_date + relativedelta(months=6),
@@ -85,11 +100,14 @@ async def extend_user_sub(telegram_id: int, extend_period: str) -> None:
         print(f'ERROR: недопустимое поле времени: {extend_period}')
         return
 
+    new_traffic_limit = 70 * one_gb
+
     new_expire_at = periods[extend_period]
 
     update_data = UpdateUserRequestDto(
         expire_at=new_expire_at,
-        status="ACTIVE"
+        status="ACTIVE",
+        traffic_limit_bytes=new_traffic_limit
     )
 
     updated_user = await remnawave.users.update_user_by_uuid_or_username(
@@ -104,8 +122,6 @@ async def insert_user_traffic(telegram_id: int, dop_traffic_gb: int) -> None:
         print(f"ERROR: Юзер с ТГ ID {telegram_id} не найден.")
         return
 
-    one_gb=1073741824
-
     old_traffic = user.traffic_limit_bytes
 
     update_data = UpdateUserRequestDto(
@@ -116,3 +132,36 @@ async def insert_user_traffic(telegram_id: int, dop_traffic_gb: int) -> None:
         id=str(user.uuid),
         payload=update_data
     )
+
+async def reset_user_sub_link(telegram_id: int) -> str | None:
+    try:
+        user: UserResponseDto = await remnawave.users.get_user_by_telegram_id(telegram_id)
+    except NotFoundError:
+        print(f"ERROR: Юзер с ТГ ID {telegram_id} не найден.")
+        return
+
+    try:
+        updated_user = await remnawave.users.revoke_user_subscription(id=str(user.uuid))
+        print(f"Подписка пользователя {updated_user.username} успешно перевыпущена!")
+        return updated_user.subscription_url
+    except Exception as e:
+        print(f"ERROR: Не удалось перевыпустить подписку: {e}")
+        return None
+
+async def set_user_status(telegram_id: int, status: str) -> bool:
+    try:
+        user: UserResponseDto = await remnawave.users.get_user_by_telegram_id(telegram_id)
+    except NotFoundError:
+        print(f"ERROR: юзер с TG ID {telegram_id} не найден!")
+        return False
+
+    if status not in ["ACTIVE", "DISABLED"]:
+        print(f"ERROR: статус {status} некорректен!")
+        return False
+
+    update_data = UpdateUserRequestDto(status=status)
+    updated_user = await remnawave.users.update_user_by_uuid_or_username(id=str(user.uuid), payload=update_data)
+
+    return True
+
+

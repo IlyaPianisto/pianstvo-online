@@ -25,8 +25,6 @@ def init_db():
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS admin_settings (
         three_day_cost INTEGER DEFAULT 20,
-        one_week_cost INTEGER DEFAULT 50,
-        two_week_cost INTEGER DEFAULT 100,
         one_month_cost INTEGER DEFAULT 200,
         three_month_cost INTEGER DEFAULT 500,
         six_month_cost INTEGER DEFAULT 1200,
@@ -81,7 +79,7 @@ def money_insert(chat_id: str, money_spend: int) -> None:
 
 def update_admin_settings(field: str, value) -> None:
     ALLOWED_FIELDS = {
-        'three_day_cost', 'one_week_cost', 'two_week_cost', 'one_month_cost',
+        'three_day_cost', 'one_month_cost',
         'three_month_cost', 'six_month_cost', 'one_year_cost',
         'one_gigabyte_cost', 'support_user', 'admin_user'
     }
