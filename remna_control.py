@@ -138,7 +138,7 @@ async def reset_user_sub_link(telegram_id: int) -> str | None:
         user: UserResponseDto = await remnawave.users.get_user_by_telegram_id(telegram_id)
     except NotFoundError:
         print(f"ERROR: Юзер с ТГ ID {telegram_id} не найден.")
-        return
+        return None
 
     try:
         updated_user = await remnawave.users.revoke_user_subscription(id=str(user.uuid))
@@ -164,6 +164,18 @@ async def set_user_status(telegram_id: int, status: str) -> bool:
 
     return True
 
-async def 
+async def delete_user(telegram_id: int) -> bool:
+    try:
+        user: UserResponseDto = await remnawave.users.get_user_by_telegram_id(telegram_id)
+    except NotFoundError:
+        print(f"ERROR: Юзер с ТГ ID {telegram_id} не найден.")
+        return False
 
+    try:
+        await remnawave.users.delete_user(id=str(user.uuid))
+        print(f"Юзер {user.username} успешно стёр нафиг с панели!")
+        return True
 
+    except Exception as e:
+        print(f"ERROR: не удалось удалить юзера: {e}")
+        return False
