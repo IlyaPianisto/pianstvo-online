@@ -7,6 +7,7 @@ from telegram.ext import Application, CommandHandler, ContextTypes, CallbackQuer
 import database as db
 import remna_control as rm
 import oplata as oplata
+import support as sup
 
 load_dotenv()
 

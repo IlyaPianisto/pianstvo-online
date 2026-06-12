@@ -1,17 +1,14 @@
 import os
-import asyncio
 import datetime
 from dateutil.relativedelta import relativedelta
 from dotenv import load_dotenv
 from remnawave import RemnawaveSDK
 from remnawave.exceptions import NotFoundError
 from remnawave.models import (
-    UsersResponseDto,
     UserResponseDto,
-    GetAllConfigProfilesResponseDto,
-    CreateInternalSquadRequestDto,
     CreateUserRequestDto,
-    UpdateUserRequestDto, CreateUserResponseDto
+    UpdateUserRequestDto,
+    CreateUserResponseDto
 )
 
 load_dotenv()
@@ -23,7 +20,7 @@ remna_token = os.getenv("REMNA_TOKEN")
 
 remnawave = RemnawaveSDK(base_url=remna_url, token=remna_token)
 
-async def create_user(username_tg: str, telegram_id: int, full_name: str, expire: str) -> CreateUserResponseDto | None:
+async def create_user(username_tg: str, telegram_id: int, full_name: str, expire: str, squad: str) -> CreateUserResponseDto | None:
     now = datetime.datetime.now(datetime.timezone.utc)
 
     ALLOWED_EXPIRES = {
@@ -32,6 +29,11 @@ async def create_user(username_tg: str, telegram_id: int, full_name: str, expire
         'three_month': now + relativedelta(months=3),
         'six_month': now + relativedelta(months=6),
         'one_year': now + relativedelta(years=1),
+    }
+
+    squads = {
+        "users_with_wl": "51aacd8d-f11e-4eeb-9f5f-a8773420ce71",
+        "users_without_wl": "55b99846-23d7-4421-9168-6e249948fb6e"
     }
 
     traffic_limit = {
@@ -44,21 +46,19 @@ async def create_user(username_tg: str, telegram_id: int, full_name: str, expire
 
     if expire not in ALLOWED_EXPIRES:
         print(f'ERROR: недопустимое поле времени: {expire}')
-        return
+        return None
 
     base_name = username_tg if username_tg else "user"
     panel_username = f"{base_name}_{telegram_id}"
-
-    chosen_traffic_limit = traffic_limit[expire]
 
     new_user = CreateUserRequestDto(
         username=panel_username,
         telegram_id=telegram_id,
         status="ACTIVE",
         expire_at=ALLOWED_EXPIRES[expire],
-        active_internal_squads=['55b99846-23d7-4421-9168-6e249948fb6e'],
+        active_internal_squads=[squads[squad]],
         hwid_device_limit=0,
-        traffic_limit_bytes=chosen_traffic_limit,
+        traffic_limit_bytes=traffic_limit[expire],
         traffic_limit_strategy="MONTH",
         description=full_name,
     )
@@ -179,3 +179,29 @@ async def delete_user(telegram_id: int) -> bool:
     except Exception as e:
         print(f"ERROR: не удалось удалить юзера: {e}")
         return False
+
+async def change_user_squad(telegram_id: int, squad: str) -> bool:
+    try:
+        user: UserResponseDto = await remnawave.users.get_user_by_telegram_id(telegram_id)
+    except NotFoundError:
+        print(f"ERROR: Юзер с ТГ ID {telegram_id} не найден.")
+        return
+
+    squads = {
+        "users_with_wl": "51aacd8d-f11e-4eeb-9f5f-a8773420ce71",
+        "users_without_wl": "55b99846-23d7-4421-9168-6e249948fb6e"
+    }
+
+    if squad not in squads:
+        print(f"ERROR: Недопустимый тип сквада: {squad}")
+        return False
+
+    update_data = UpdateUserRequestDto(
+        active_internal_squads=[squads[squad]],
+    )
+
+    updated_user = await remnawave.users.update_user_by_uuid_or_username(
+        id=str(user.uuid),
+        payload=update_data
+    )
+    return True
