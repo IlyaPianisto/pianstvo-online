@@ -17,14 +17,13 @@ def init_db():
         chat_id TEXT PRIMARY KEY,
         username TEXT NOT NULL,
         money_lost INTEGER DEFAULT 0,
-        money_this_month INTEGER DEFAULT 0,
         date_registry TEXT NOT NULL
         )
         """)
 
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS admin_settings (
-        support_user TEXT NOT NULL,
+        one_gigabyte_cost REAL DEFAULT 1.5,
         admin_user TEXT NOT NULL DEFAULT "5289269584"
         )
                    """)
@@ -35,16 +34,16 @@ def init_db():
         one_month_cost INTEGER DEFAULT 200,
         three_month_cost INTEGER DEFAULT 500,
         six_month_cost INTEGER DEFAULT 1200,
-        one_year_cost INTEGER DEFAULT 2200
+        one_year_cost INTEGER DEFAULT 2200 )
     """)
 
     cursor.execute("""
-            CREATE TABLE IF NOT EXISTS cost_without_wl (
-            three_day_cost INTEGER DEFAULT 10,
-            one_month_cost INTEGER DEFAULT 99,
-            three_month_cost INTEGER DEFAULT 299,
-            six_month_cost INTEGER DEFAULT 550,
-            one_year_cost INTEGER DEFAULT 1000
+        CREATE TABLE IF NOT EXISTS cost_without_wl (
+        three_day_cost INTEGER DEFAULT 10,
+        one_month_cost INTEGER DEFAULT 99,
+        three_month_cost INTEGER DEFAULT 299,
+        six_month_cost INTEGER DEFAULT 550,
+        one_year_cost INTEGER DEFAULT 1000 )
         """)
 
     cursor.execute("""
@@ -99,22 +98,18 @@ def money_insert(chat_id: str, money_spend: int) -> None:
     user = get_or_create_user(chat_id, "")
 
     old_money_lost = user["money_lost"]
-    old_money_this_month = user["money_this_month"]
 
     new_money_lost = old_money_lost + money_spend
-    new_money_this_month = old_money_this_month + money_spend
 
     cursor.execute("""
-        UPDATE users set (money_lost, money_this_month) VALUES (?, ?) """,(new_money_lost, new_money_this_month))
+        UPDATE users SET money_lost = ? WHERE chat_id = ?""", (new_money_lost, chat_id))
 
     conn.commit()
     conn.close()
 
-def update_admin_settings(field: str, value) -> None:
+def get_or_update_admin_settings(field: str, value):
     ALLOWED_FIELDS = {
-        'three_day_cost', 'one_month_cost',
-        'three_month_cost', 'six_month_cost', 'one_year_cost',
-        'one_gigabyte_cost', 'support_user', 'admin_user'
+        'one_gigabyte_cost', 'admin_user'
     }
 
     if field not in ALLOWED_FIELDS:
@@ -124,9 +119,53 @@ def update_admin_settings(field: str, value) -> None:
     conn = sqlite3.connect(DB_FILE)
     conn.execute("""PRAGMA foreign_keys = ON""")
     cursor = conn.cursor()
+
+    if value is None:
+        cursor.execute(f"""SELECT {field} FROM admin_settings """)
+        get_field = cursor.fetchone()
+        conn.commit()
+        conn.close()
+        return get_field[0] if get_field else None
+
     cursor.execute(f"""UPDATE admin_settings SET {field} = ?""", (value,))
     conn.commit()
     conn.close()
+
+    return None
+
+def get_or_update_cost(squad: str, field: str, value):
+    ALLOWED_FIELDS = {
+        'three_day_cost', 'one_month_cost',
+        'three_month_cost', 'six_month_cost', 'one_year_cost',
+    }
+
+    squads = {
+        'with_wl', 'without_wl',
+    }
+
+    if squad not in squads:
+        print(f"ERROR: НЕСУЩЕСТВУЮЩИЙ СКВАД: {squad}")
+        return None
+
+    if field not in ALLOWED_FIELDS:
+        print(f"ERROR: НЕДОПУСТИМОЕ ПОЛЕ: {field}")
+        return None
+
+    conn = sqlite3.connect(DB_FILE)
+    conn.execute("""PRAGMA foreign_keys = ON""")
+    cursor = conn.cursor()
+
+    if value is None:
+        cursor.execute(f"""SELECT {field} FROM cost_{squad} """)
+        get_field = cursor.fetchone()
+        conn.commit()
+        conn.close()
+        return get_field[0] if get_field else None
+
+    cursor.execute(f"""UPDATE cost_{squad} SET {field} = ?""", (value,))
+    conn.commit()
+    conn.close()
+    return None
 
 def create_user_ticket(chat_id: str, topic: str, text: str) -> None:
     conn = sqlite3.connect(DB_FILE)
@@ -141,6 +180,24 @@ def create_user_ticket(chat_id: str, topic: str, text: str) -> None:
 
     conn.commit()
     conn.close()
+
+def add_message_to_ticket(ticket_id: int, sender: str, text: str) -> str | None:
+    conn = sqlite3.connect(DB_FILE)
+    cursor = conn.cursor()
+
+    now = datetime.now().strftime("%d.%m.%Y %H:%M")
+
+    cursor.execute("""INSERT INTO messages (ticket_id, sender, text, sent_at) VALUES (?, ?, ?, ?)""", (ticket_id, sender, text, now))
+
+    new_status = "IN_PROGRESS" if sender == "ADMIN" else "OPEN"
+
+    cursor.execute("UPDATE tickets SET status = ? WHERE id = ?", (new_status, ticket_id))
+
+    cursor.execute("SELECT user_id FROM tickets WHERE id = ?", (ticket_id,))
+    row = cursor.fetchone()
+    conn.commit()
+    conn.close()
+    return row[0] if row else None
 
 def list_tickets(chat_id: str) -> list:
     conn = sqlite3.connect(DB_FILE)
@@ -169,11 +226,12 @@ def view_ticket(ticket_id: int):
     history = cursor.fetchall()
     conn.commit()
     conn.close()
+    return ticket, history
 
 def archive_ticket(ticket_id: int):
     conn = sqlite3.connect(DB_FILE)
     conn.execute("""PRAGMA foreign_keys = ON""")
     cursor = conn.cursor()
-    cursor.execute("UPDATE tickets STATUS = 'ARCHIVED' WHERE id = ?", (ticket_id,))
+    cursor.execute("UPDATE tickets SET STATUS = 'ARCHIVED' WHERE id = ?", (ticket_id,))
     conn.commit()
     conn.close()

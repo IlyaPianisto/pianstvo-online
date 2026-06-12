@@ -185,7 +185,7 @@ async def change_user_squad(telegram_id: int, squad: str) -> bool:
         user: UserResponseDto = await remnawave.users.get_user_by_telegram_id(telegram_id)
     except NotFoundError:
         print(f"ERROR: Юзер с ТГ ID {telegram_id} не найден.")
-        return
+        return False
 
     squads = {
         "users_with_wl": "51aacd8d-f11e-4eeb-9f5f-a8773420ce71",
