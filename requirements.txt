@@ -1,0 +1,4 @@
+python-telegram-bot
+remnawave
+python-dotenv
+python-dateutil

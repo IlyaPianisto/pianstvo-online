@@ -1,47 +1,49 @@
 import database as db
-from datetime import datetime
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import (
     ContextTypes, ConversationHandler, CommandHandler,
     MessageHandler, CallbackQueryHandler, filters
 )
 
-ADMIN_CHAT_ID = db
+# Состояния
+CHOOSE_TOPIC, ENTER_TEXT = range(2)
+ADMIN_REPLY_TEXT = 3
 
-# Состояния для ConversationHandler
-CHOOSE_TOPIC, ENTER_TEXT, ADMIN_REPLY_STATE = range(3)
+
+def kb_support_menu():
+    kb = [
+        [InlineKeyboardButton("Создать обращение", callback_data="support:create_ticket")],
+        [InlineKeyboardButton("Список обращений", callback_data="support:list_tickets")],
+        [InlineKeyboardButton('<- Назад', callback_data="menu:main")]
+    ]
+    return InlineKeyboardMarkup(kb)
+
 
 async def support_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
-
-    keyboard = [
-        [InlineKeyboardButton("➕ Создать обращение", callback_data="create_ticket")],
-        [InlineKeyboardButton("📁 Список обращений", callback_data="list_tickets")],
-        [InlineKeyboardButton("⬅️ Назад", callback_data="main_menu")]
-    ]
-    reply_markup = InlineKeyboardMarkup(keyboard)
-
-    text = "⚙️ **Центр поддержки**\n\nЗдесь вы можете создать тикет для решения проблемы или посмотреть старые обращения."
+    text = "⚙️ **Центр поддержки**\n\nЗдесь вы можете создать обращение для решения проблемы или посмотреть старые."
 
     if update.callback_query:
-        await update.callback_query.answer()
-        await update.callback_query.edit_message_text(text, reply_markup=reply_markup, parse_mode="HTML")
+        await update.callback_query.edit_message_text(text, reply_markup=kb_support_menu(), parse_mode="Markdown")
     else:
-        await update.message.answer(text, reply_markup=reply_markup, parse_mode="HTML")
+        await update.message.reply_text(text, reply_markup=kb_support_menu(), parse_mode="Markdown")
 
-
-# --- СЦЕНАРИЙ: СОЗДАНИЕ ТИКЕТА ---
 
 async def start_create_ticket(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     query = update.callback_query
     await query.answer()
     await query.edit_message_text(
-        "📝 **Шаг 1/2**: Напишите тему вашего обращения.\n_Например: Не работает на iPhone, Проблема с оплатой_")
+        "📝 **Шаг 1/2**: Напишите тему вашего обращения.\n_Например: Проблема с подключением, Вопрос по оплате_",
+        parse_mode="Markdown"
+    )
     return CHOOSE_TOPIC
 
 
 async def handle_topic(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     context.user_data['ticket_topic'] = update.message.text
-    await update.message.answer("💬 **Шаг 2/2**: Опишите вашу ситуацию во всех подробностях:")
+    await update.message.reply_text(
+        "💬 **Шаг 2/2**: Опишите вашу ситуацию во всех подробностях. Пришлите текст:",
+        parse_mode="Markdown"
+    )
     return ENTER_TEXT
 
 
@@ -49,127 +51,131 @@ async def handle_ticket_text(update: Update, context: ContextTypes.DEFAULT_TYPE)
     user = update.effective_user
     topic = context.user_data.get('ticket_topic')
     text = update.message.text
-    now = datetime.now().strftime("%d.%m.%Y %H:%M")
 
-    # Сохраняем в БД
-    conn = sqlite3.connect("tickets.db")
-    cursor = conn.cursor()
-    cursor.execute("INSERT INTO tickets (user_id, username, topic, created_at) VALUES (?, ?, ?, ?)",
-                   (user.id, user.username, topic, now))
-    ticket_id = cursor.lastrowid
-    cursor.execute("INSERT INTO messages (ticket_id, sender, text, sent_at) VALUES (?, 'USER', ?, ?)",
-                   (ticket_id, text, now))
-    conn.commit()
-    conn.close()
+    # Создаем тикет через database.py
+    db.create_user_ticket(str(user.id), topic, text)
 
-    await update.message.answer(f"✅ **Обращение №{ticket_id} создано!**\nАдминистрация уже уведомлена. Ожидайте ответ.")
-
-    # Отправляем алерт админу
-    await context.bot.send_message(
-        chat_id=ADMIN_CHAT_ID,
-        text=f"🚨 **Новый тикет №{ticket_id}!**\n**От:** @{user.username}\n**Тема:** {topic}\n\n**Суть:** {text}"
+    await update.message.reply_text(
+        "✅ **Обращение создано!**\nАдминистрация уже уведомлена. Ожидайте ответ.",
+        reply_markup=kb_support_menu(),
+        parse_mode="Markdown"
     )
+
+    # Алерт админу
+    admin_id = db.get_or_update_admin_settings('admin_user', None)
+    if admin_id:
+        try:
+            await context.bot.send_message(
+                chat_id=admin_id,
+                text=f"🚨 **Новый тикет!**\nОт: @{user.username} ({user.id})\nТема: {topic}\n\nТекст: {text}",
+                parse_mode="Markdown"
+            )
+        except:
+            pass  # Админ не запустил бота
+
     return ConversationHandler.END
 
 
-# --- ПРОСМОТР СПИСКА ТИКЕТОВ ЮЗЕРОМ ---
+async def cancel_support(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    await support_menu(update, context)
+    return ConversationHandler.END
+
 
 async def list_tickets(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
-    await query.answer()
-    user_id = update.effective_user.id
+    user_id = str(update.effective_user.id)
 
-    conn = sqlite3.connect("tickets.db")
-    cursor = conn.cursor()
-    cursor.execute("SELECT id, topic, status FROM tickets WHERE user_id = ? AND status != 'ARCHIVED'", (user_id,))
-    user_tickets = cursor.fetchall()
-    conn.close()
+    tickets = db.list_tickets(user_id)
 
     keyboard = []
-    if not user_tickets:
+    if not tickets:
         text = "📭 У вас пока нет активных обращений."
     else:
-        text = "📋 **Ваши обращения:**\n Нажмите на любое, чтобы открыть историю."
-        for t_id, topic, status in user_tickets:
-            status_emoji = "🟢" if status == "OPEN" else "🟡"
-            keyboard.append([InlineKeyboardButton(f"{status_emoji} №{t_id}: {topic}", callback_data=f"view_{t_id}")])
+        text = "📋 **Ваши обращения:**\nНажмите на любое, чтобы открыть историю."
+        for t_id, topic, status in tickets:
+            status_emoji = "🟢" if status == "OPEN" else ("🟡" if status == "IN_PROGRESS" else "🔴")
+            keyboard.append(
+                [InlineKeyboardButton(f"{status_emoji} №{t_id}: {topic}", callback_data=f"support:view_{t_id}")])
 
-    keyboard.append([InlineKeyboardButton("⬅️ Назад", callback_data="support_main")])
+    keyboard.append([InlineKeyboardButton("<- Назад", callback_data="menu:tech_support")])
+    await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode="Markdown")
 
-    await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode="HTML")
 
-
-async def view_ticket_details(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Показывает переписку внутри тикета"""
+async def view_ticket(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
-    await query.answer()
     ticket_id = int(query.data.split("_")[1])
 
-    conn = sqlite3.connect("tickets.db")
-    cursor = conn.cursor()
-    cursor.execute("SELECT topic, status, created_at FROM tickets WHERE id = ?", (ticket_id,))
-    ticket = cursor.fetchone()
-
-    cursor.execute("SELECT sender, text, sent_at FROM messages WHERE ticket_id = ?", (ticket_id,))
-    history = cursor.fetchall()
-    conn.close()
-
-    if not ticket:
+    data = db.view_ticket(ticket_id)
+    if not data:
+        await query.answer("Тикет не найден!", show_alert=True)
         return
 
+    ticket, history = data
     topic, status, created_at = ticket
 
-    # Рендерим историю диалога по твоей схеме
-    history_text = f"📋 **Обращение №{ticket_id}** от {created_at}\n**Тема:** {topic}\n**Статус:** {status}\n"
-    history_text += "⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯\n"
+    history_text = f"📋 **Обращение №{ticket_id}** от {created_at}\n**Тема:** {topic}\n**Статус:** {status}\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯\n"
 
     for sender, text, sent_at in history:
         prefix = "👤 **Вы**" if sender == "USER" else "👑 **Админ**"
         history_text += f"{prefix} [{sent_at}]:\n{text}\n\n"
 
     keyboard = [
-        [InlineKeyboardButton("💬 Написать сообщение", callback_data=f"reply_{ticket_id}")],
-        [InlineKeyboardButton("📁 В архив", callback_data=f"archive_{ticket_id}")],
-        [InlineKeyboardButton("⬅️ К списку", callback_data="list_tickets")]
+        [InlineKeyboardButton("💬 Написать сообщение", callback_data=f"support:reply_{ticket_id}")],
+        [InlineKeyboardButton("📁 В архив", callback_data=f"support:archive_{ticket_id}")],
+        [InlineKeyboardButton("<- Назад", callback_data="support:list_tickets")]
     ]
 
-    await query.edit_message_text(history_text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode="HTML")
+    await query.edit_message_text(history_text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode="Markdown")
 
-
-# --- ОСТАЛЬНЫЕ ХЭНДЛЕРЫ АРХИВА И ОТВЕТОВ ---
 
 async def archive_ticket(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
-    await query.answer()
     ticket_id = int(query.data.split("_")[1])
-
-    conn = sqlite3.connect("tickets.db")
-    cursor = conn.cursor()
-    cursor.execute("UPDATE tickets STATUS = 'ARCHIVED' WHERE id = ?", (ticket_id,))
-    conn.commit()
-    conn.close()
-
-    await query.edit_message_text("📥 Обращение отправлено в архив.",
-                                  reply_markup=InlineKeyboardMarkup(
-                                      [[InlineKeyboardButton("⬅️ К списку", callback_data="list_tickets")]]))
+    db.archive_ticket(ticket_id)
+    await query.answer("Обращение перенесено в архив!")
+    await list_tickets(update, context)
 
 
-# Функция сборки всех обработчиков саппорта для подключения в main.py
-def get_support_handlers():
-    ticket_conv = ConversationHandler(
-        entry_points=[CallbackQueryHandler(start_create_ticket, pattern="^create_ticket$")],
+# Обработчик ответов юзера внутри тикета
+async def start_reply_ticket(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    query = update.callback_query
+    ticket_id = int(query.data.split("_")[1])
+    context.user_data['reply_ticket_id'] = ticket_id
+    await query.answer()
+    await query.edit_message_text("Введите ваше сообщение (или нажмите /cancel для отмены):")
+    return CHOOSE_TOPIC  # Переиспользуем стейт
+
+
+async def handle_reply_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    ticket_id = context.user_data.get('reply_ticket_id')
+    text = update.message.text
+
+    db.add_message_to_ticket(ticket_id, "USER", text)
+    await update.message.reply_text("✅ Сообщение добавлено в тикет!")
+
+    admin_id = db.get_or_update_admin_settings('admin_user', None)
+    if admin_id:
+        try:
+            await context.bot.send_message(
+                chat_id=admin_id,
+                text=f"📨 **Новое сообщение в тикете №{ticket_id}**:\n{text}",
+                parse_mode="Markdown"
+            )
+        except:
+            pass
+
+    return ConversationHandler.END
+
+
+def get_support_conv_handler():
+    return ConversationHandler(
+        entry_points=[
+            CallbackQueryHandler(start_create_ticket, pattern="^support:create_ticket$"),
+            CallbackQueryHandler(start_reply_ticket, pattern="^support:reply_\\d+$")
+        ],
         states={
             CHOOSE_TOPIC: [MessageHandler(filters.TEXT & ~filters.COMMAND, handle_topic)],
             ENTER_TEXT: [MessageHandler(filters.TEXT & ~filters.COMMAND, handle_ticket_text)]
         },
-        fallbacks=[CommandHandler("cancel", support_menu)]
+        fallbacks=[CommandHandler("cancel", cancel_support)]
     )
-
-    return [
-        CommandHandler("support", support_menu),
-        CallbackQueryHandler(support_menu, pattern="^support_main$"),
-        CallbackQueryHandler(list_tickets, pattern="^list_tickets$"),
-        CallbackQueryHandler(view_ticket_details, pattern="^view_\\d+$"),
-        CallbackQueryHandler(archive_ticket, pattern="^archive_\\d+$"),
-        ticket_conv
-    ]

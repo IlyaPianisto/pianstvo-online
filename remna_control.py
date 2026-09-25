@@ -18,6 +18,10 @@ one_gb = 1073741824
 remna_url = os.getenv("REMNA_URL")
 remna_token = os.getenv("REMNA_TOKEN")
 
+# Получаем UUID сквадов из .env (без хардкода)
+SQUAD_WITH_WL = os.getenv("SQUAD_WITH_WL")
+SQUAD_WITHOUT_WL = os.getenv("SQUAD_WITHOUT_WL")
+
 remnawave = RemnawaveSDK(base_url=remna_url, token=remna_token)
 
 async def create_user(username_tg: str, telegram_id: int, full_name: str, expire: str, squad: str) -> CreateUserResponseDto | None:
@@ -32,22 +36,29 @@ async def create_user(username_tg: str, telegram_id: int, full_name: str, expire
     }
 
     squads = {
-        "users_with_wl": "51aacd8d-f11e-4eeb-9f5f-a8773420ce71",
-        "users_without_wl": "55b99846-23d7-4421-9168-6e249948fb6e"
+        "users_with_wl": SQUAD_WITH_WL,
+        "users_without_wl": SQUAD_WITHOUT_WL,
+        "with_wl": SQUAD_WITH_WL,
+        "without_wl": SQUAD_WITHOUT_WL
     }
 
     traffic_limit = {
-        'three_day': 10*one_gb,
-        'one_month': 70*one_gb,
-        'three_month': 70*one_gb,
-        'six_month': 70*one_gb,
-        'one_year': 70*one_gb,
+        'three_day': 10 * one_gb,
+        'one_month': 70 * one_gb,
+        'three_month': 70 * one_gb,
+        'six_month': 70 * one_gb,
+        'one_year': 70 * one_gb,
     }
 
     if expire not in ALLOWED_EXPIRES:
         print(f'ERROR: недопустимое поле времени: {expire}')
         return None
 
+    if squad not in squads or not squads[squad]:
+        print(f'ERROR: сквад {squad} не найден или не задан в .env!')
+        return None
+
+    # Имя пользователя в панели: юзернейм_цифровой_айди
     base_name = username_tg if username_tg else "user"
     panel_username = f"{base_name}_{telegram_id}"
 
@@ -59,37 +70,40 @@ async def create_user(username_tg: str, telegram_id: int, full_name: str, expire
         active_internal_squads=[squads[squad]],
         hwid_device_limit=0,
         traffic_limit_bytes=traffic_limit[expire],
-        traffic_limit_strategy="MONTH",
-        description=full_name,
+        traffic_limit_strategy="MONTH", # Трафик сбрасывается каждый месяц
+        description=f"{full_name} (@{username_tg} / ID: {telegram_id})",
     )
 
     try:
         created_user: CreateUserResponseDto = await remnawave.users.create_user(new_user)
         return created_user
-
     except Exception as e:
         print(f'ERROR: не получилось создать юзера: {e}')
         return None
 
-async def get_user(telegram_id: int) -> UserResponseDto | None:
+async def get_user(identifier: str | int) -> UserResponseDto | None:
+    """Получает пользователя из Remnawave по UUID или username."""
     try:
-        user: UserResponseDto = await remnawave.users.get_user_by_telegram_id(telegram_id)
+        user: UserResponseDto = await remnawave.users.get_user_by_uuid_or_username(str(identifier))
         return user
     except NotFoundError:
-        print(f"ERROR: Юзер с ТГ ID {telegram_id} не найден.")
+        print(f"INFO: Юзер '{identifier}' не найден в панели Remnawave.")
+        return None
+    except Exception as e:
+        print(f"ERROR: Ошибка при получении юзера '{identifier}': {e}")
         return None
 
-async def extend_user_sub(telegram_id: int, extend_period: str) -> None:
-    try:
-        user: UserResponseDto = await remnawave.users.get_user_by_telegram_id(telegram_id)
-    except NotFoundError:
-        print(f"ERROR: Юзер с ТГ ID {telegram_id} не найден.")
-        return
+async def extend_user_sub(identifier: str | int, extend_period: str) -> bool:
+    user = await get_user(identifier)
+    if not user:
+        print(f"ERROR: Юзер {identifier} не найден.")
+        return False
 
     now = datetime.datetime.now(datetime.timezone.utc)
-    base_date = user.expire_at if user.expire_at > now else now
+    base_date = user.expire_at if user.expire_at and user.expire_at > now else now
 
     periods = {
+        'three_day': base_date + relativedelta(days=3),
         'one_month': base_date + relativedelta(months=1),
         'three_month': base_date + relativedelta(months=3),
         'six_month': base_date + relativedelta(months=6),
@@ -98,9 +112,11 @@ async def extend_user_sub(telegram_id: int, extend_period: str) -> None:
 
     if extend_period not in periods:
         print(f'ERROR: недопустимое поле времени: {extend_period}')
-        return
+        return False
 
-    new_traffic_limit = 70 * one_gb
+    current_limit = user.traffic_limit_bytes if user.traffic_limit_bytes else 0
+    added_traffic = 10 * one_gb if extend_period == 'three_day' else 70 * one_gb
+    new_traffic_limit = current_limit + added_traffic
 
     new_expire_at = periods[extend_period]
 
@@ -110,34 +126,43 @@ async def extend_user_sub(telegram_id: int, extend_period: str) -> None:
         traffic_limit_bytes=new_traffic_limit
     )
 
-    updated_user = await remnawave.users.update_user_by_uuid_or_username(
-        id=str(user.uuid),
-        payload=update_data
-    )
-
-async def insert_user_traffic(telegram_id: int, dop_traffic_gb: int) -> None:
     try:
-        user: UserResponseDto = await remnawave.users.get_user_by_telegram_id(telegram_id)
-    except NotFoundError:
-        print(f"ERROR: Юзер с ТГ ID {telegram_id} не найден.")
-        return
+        await remnawave.users.update_user_by_uuid_or_username(
+            id=str(user.uuid),
+            payload=update_data
+        )
+        return True
+    except Exception as e:
+        print(f"ERROR: Ошибка при продлении подписки: {e}")
+        return False
 
-    old_traffic = user.traffic_limit_bytes
+async def insert_user_traffic(identifier: str | int, dop_traffic_gb: int) -> bool:
+    user = await get_user(identifier)
+    if not user:
+        print(f"ERROR: Юзер {identifier} не найден.")
+        return False
+
+    old_traffic = user.traffic_limit_bytes if user.traffic_limit_bytes else 0
+    new_limit = old_traffic + (one_gb * dop_traffic_gb)
 
     update_data = UpdateUserRequestDto(
-        traffic_limit_bytes=old_traffic+(one_gb*dop_traffic_gb)
+        traffic_limit_bytes=new_limit
     )
 
-    updated_user = await remnawave.users.update_user_by_uuid_or_username(
-        id=str(user.uuid),
-        payload=update_data
-    )
-
-async def reset_user_sub_link(telegram_id: int) -> str | None:
     try:
-        user: UserResponseDto = await remnawave.users.get_user_by_telegram_id(telegram_id)
-    except NotFoundError:
-        print(f"ERROR: Юзер с ТГ ID {telegram_id} не найден.")
+        await remnawave.users.update_user_by_uuid_or_username(
+            id=str(user.uuid),
+            payload=update_data
+        )
+        return True
+    except Exception as e:
+        print(f"ERROR: Ошибка при добавлении трафика: {e}")
+        return False
+
+async def reset_user_sub_link(identifier: str | int) -> str | None:
+    user = await get_user(identifier)
+    if not user:
+        print(f"ERROR: Юзер {identifier} не найден.")
         return None
 
     try:
@@ -148,60 +173,56 @@ async def reset_user_sub_link(telegram_id: int) -> str | None:
         print(f"ERROR: Не удалось перевыпустить подписку: {e}")
         return None
 
-async def set_user_status(telegram_id: int, status: str) -> bool:
-    try:
-        user: UserResponseDto = await remnawave.users.get_user_by_telegram_id(telegram_id)
-    except NotFoundError:
-        print(f"ERROR: юзер с TG ID {telegram_id} не найден!")
+async def set_user_status(identifier: str | int, status: str) -> bool:
+    user = await get_user(identifier)
+    if not user:
+        print(f"ERROR: Юзер {identifier} не найден.")
         return False
 
-    if status not in ["ACTIVE", "DISABLED"]:
-        print(f"ERROR: статус {status} некорректен!")
+    if status not in ["ACTIVE", "DISABLED", "ON_HOLD"]:
+        print(f"ERROR: Недопустимый статус {status}")
         return False
 
     update_data = UpdateUserRequestDto(status=status)
-    updated_user = await remnawave.users.update_user_by_uuid_or_username(id=str(user.uuid), payload=update_data)
-
-    return True
-
-async def delete_user(telegram_id: int) -> bool:
-    try:
-        user: UserResponseDto = await remnawave.users.get_user_by_telegram_id(telegram_id)
-    except NotFoundError:
-        print(f"ERROR: Юзер с ТГ ID {telegram_id} не найден.")
-        return False
 
     try:
-        await remnawave.users.delete_user(id=str(user.uuid))
-        print(f"Юзер {user.username} успешно стёр нафиг с панели!")
+        await remnawave.users.update_user_by_uuid_or_username(
+            id=str(user.uuid),
+            payload=update_data
+        )
         return True
-
     except Exception as e:
-        print(f"ERROR: не удалось удалить юзера: {e}")
+        print(f"ERROR: Ошибка при изменении статуса: {e}")
         return False
 
-async def change_user_squad(telegram_id: int, squad: str) -> bool:
-    try:
-        user: UserResponseDto = await remnawave.users.get_user_by_telegram_id(telegram_id)
-    except NotFoundError:
-        print(f"ERROR: Юзер с ТГ ID {telegram_id} не найден.")
+async def change_user_squad(identifier: str | int, squad: str) -> bool:
+    """Изменяет сервер (сквад) пользователя"""
+    user = await get_user(identifier)
+    if not user:
+        print(f"ERROR: Юзер {identifier} не найден.")
         return False
 
     squads = {
-        "users_with_wl": "51aacd8d-f11e-4eeb-9f5f-a8773420ce71",
-        "users_without_wl": "55b99846-23d7-4421-9168-6e249948fb6e"
+        "users_with_wl": SQUAD_WITH_WL,
+        "users_without_wl": SQUAD_WITHOUT_WL,
+        "with_wl": SQUAD_WITH_WL,
+        "without_wl": SQUAD_WITHOUT_WL
     }
 
-    if squad not in squads:
-        print(f"ERROR: Недопустимый тип сквада: {squad}")
+    if squad not in squads or not squads[squad]:
+        print(f"ERROR: сквад {squad} не найден или не задан в .env!")
         return False
 
     update_data = UpdateUserRequestDto(
-        active_internal_squads=[squads[squad]],
+        active_internal_squads=[squads[squad]]
     )
 
-    updated_user = await remnawave.users.update_user_by_uuid_or_username(
-        id=str(user.uuid),
-        payload=update_data
-    )
-    return True
+    try:
+        await remnawave.users.update_user_by_uuid_or_username(
+            id=str(user.uuid),
+            payload=update_data
+        )
+        return True
+    except Exception as e:
+        print(f"ERROR: Ошибка при смене сквада: {e}")
+        return False
