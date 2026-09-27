@@ -1,4 +1,24 @@
-python-telegram-bot
-remnawave
+# python-telegram-bot 21+ has stable async Stars/invoice support (send_invoice,
+# PreCheckoutQueryHandler, filters.SUCCESSFUL_PAYMENT) - pin a known-good minor.
+# The [job-queue] extra is required for ConversationHandler's
+# conversation_timeout (used in admin.py) - without it, PTB raises at startup.
+python-telegram-bot[job-queue]>=21.0,<22.0
 python-dotenv
 python-dateutil
+
+# IMPORTANT: your panel is v3.4.4 (confirmed from your logs/screenshot), which
+# is a breaking change from the 2.x line - users are identified by a numeric
+# `id` instead of a `uuid`, several endpoints were removed/moved, and the
+# upstream `remnawave` PyPI package (kesevone -> sm1ky -> remnawave/python-sdk)
+# does not track this yet. Use the `remnactual` fork instead - same import
+# name (`import remnawave`), built and version-pinned specifically against
+# panel tag 3.4.4: https://github.com/IceOne-i/remnactual
+# Do NOT install plain `remnawave` alongside this - pip would get confused
+# about which one owns the `remnawave` import; remove it first if present
+# (pip uninstall remnawave) before installing this.
+remnactual==3.4.4
+
+# Used by ggsel.py for the Digiseller/GGSel API calls (token + unique-code
+# verification) and by the confirmation web server it runs.
+httpx>=0.27,<0.29
+aiohttp>=3.9,<4.0
