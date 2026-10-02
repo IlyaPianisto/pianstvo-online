@@ -54,7 +54,7 @@ def init_db():
 
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS admin_settings (
-            one_gigabyte_cost REAL DEFAULT 2,
+            one_gigabyte_cost REAL DEFAULT 2.5,
             admin_user TEXT NOT NULL DEFAULT "5289269584",
             trial_stars_price INTEGER DEFAULT 1,
             rub_per_star REAL DEFAULT 2.0
@@ -66,7 +66,7 @@ def init_db():
     if "trial_stars_price" not in admin_columns:
         cursor.execute("ALTER TABLE admin_settings ADD COLUMN trial_stars_price INTEGER DEFAULT 1")
     if "rub_per_star" not in admin_columns:
-        cursor.execute("ALTER TABLE admin_settings ADD COLUMN rub_per_star REAL DEFAULT 2.0")
+        cursor.execute("ALTER TABLE admin_settings ADD COLUMN rub_per_star REAL DEFAULT 2.5")
 
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS platega_orders (
