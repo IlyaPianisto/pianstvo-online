@@ -12,12 +12,6 @@ import remna_control as rm
 
 logger = logging.getLogger(__name__)
 
-# This ConversationHandler intentionally mixes CallbackQueryHandler entry
-# points with plain MessageHandler states, which makes per_message=True
-# impossible (it only works when *every* handler in the conversation is a
-# CallbackQueryHandler). PTB warns about this on every startup even though
-# it's the officially documented way to do it - see
-# https://github.com/python-telegram-bot/python-telegram-bot/wiki/Frequently-Asked-Questions#what-do-the-per_-settings-in-conversationhandler-do
 filterwarnings(action="ignore", message=r".*CallbackQueryHandler", category=PTBUserWarning)
 
 WAIT_PRICE_INPUT = 1
@@ -77,15 +71,17 @@ def kb_prices_squads():
         [InlineKeyboardButton("🟢 С обходом белых списков", callback_data="admin:prices_squad:with_wl")],
         [InlineKeyboardButton("🔵 Без обхода (безлимит трафика)", callback_data="admin:prices_squad:without_wl")],
         [InlineKeyboardButton(f"⚡ 1 ГБ трафика ({gb_price} ₽)", callback_data="admin:edit_price:traffic:one_gigabyte_cost")],
-        [InlineKeyboardButton("⭐ Настройки Stars / пробного периода", callback_data="admin:prices_stars")],
+        [InlineKeyboardButton("⭐ Настройки пробного периода в Stars", callback_data="admin:prices_stars")],
         [InlineKeyboardButton("<- Назад", callback_data="admin:main")]
     ])
 
 
 def kb_prices_list(squad: str):
-    # 3-дневный период больше не продаётся за рубли - это разовый пробный
-    # период, доступный только за Telegram Stars (см. раздел "Stars" выше).
+    # 3-дневный пробный период теперь тоже продаётся за рубли (Platega -
+    # СБП/крипта), в дополнение к оплате Stars - цена за Stars отдельно, в
+    # разделе "Stars" ниже.
     return InlineKeyboardMarkup([
+        [InlineKeyboardButton("3 дня (пробный)", callback_data=f"admin:edit_price:{squad}:three_day_cost")],
         [InlineKeyboardButton("1 месяц", callback_data=f"admin:edit_price:{squad}:one_month_cost"),
          InlineKeyboardButton("3 месяца", callback_data=f"admin:edit_price:{squad}:three_month_cost")],
         [InlineKeyboardButton("6 месяцев", callback_data=f"admin:edit_price:{squad}:six_month_cost"),
@@ -119,8 +115,6 @@ def kb_user_actions(target_id: str, squad_key: str = "with_wl"):
 
 
 async def _build_user_card(target_id: str) -> tuple[str, InlineKeyboardMarkup]:
-    """Renders the admin's "user card" - looked up fresh every time (search,
-    and again after give/status/setsquad) so the card never shows stale data."""
     user_db = db.find_user(target_id)
     chat_id = user_db['chat_id'] if user_db else target_id
     remna_user = await rm.get_user(chat_id)
@@ -206,8 +200,10 @@ async def admin_callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif data == "admin:prices_stars":
         text = (
             "⭐ <b>Настройки Stars</b>\n\n"
-            "Пробный 3-дневный период выдаётся только один раз на пользователя "
-            "и оплачивается исключительно Telegram Stars.\n"
+            "Пробный 3-дневный период выдаётся только один раз на пользователя - "
+            "цена ниже используется, когда он платит именно Stars (цена в рублях "
+            "для оплаты через Platega задаётся в разделе цен по скваду, кнопка "
+            "«3 дня (пробный)»).\n"
             "Курс используется, чтобы переводить обычные рублёвые цены подписок "
             "в Stars, когда пользователь выбирает оплату через Stars."
         )
@@ -215,6 +211,7 @@ async def admin_callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     elif data.startswith("admin:prices_squad:"):
         squad = data.split(":")[2]
+        c3d = db.get_or_update_cost(squad, 'three_day_cost')
         c1m = db.get_or_update_cost(squad, 'one_month_cost')
         c3m = db.get_or_update_cost(squad, 'three_month_cost')
         c6m = db.get_or_update_cost(squad, 'six_month_cost')
@@ -224,6 +221,7 @@ async def admin_callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         text = (
             f"Текущие цены для <b>{squad_title}</b>:\n\n"
+            f"• 3 дня (пробный): <code>{c3d} ₽</code>\n"
             f"• 1 месяц: <code>{c1m} ₽</code>\n"
             f"• 3 месяца: <code>{c3m} ₽</code>\n"
             f"• 6 месяцев: <code>{c6m} ₽</code>\n"
@@ -278,8 +276,6 @@ async def admin_callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if remna_user:
             success = await rm.change_user_squad(numeric_id, new_squad)
         else:
-            # No panel account yet - just remember the intended squad so the
-            # next "+N" grant creates the user in the right one.
             success = True
 
         if success:
@@ -418,9 +414,6 @@ async def process_broadcast(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         except Exception:
             fail_count += 1
 
-        # Telegram allows roughly ~30 messages/sec across all chats - this
-        # throttle keeps a large broadcast from tripping flood limits and
-        # silently failing partway through.
         await asyncio.sleep(0.05)
         if i % 25 == 0:
             try:
@@ -456,10 +449,5 @@ def get_admin_conv_handler():
             WAIT_BROADCAST_TEXT: [MessageHandler(filters.ALL & ~filters.COMMAND, process_broadcast)]
         },
         fallbacks=[CommandHandler("cancel", cancel_admin_conv)],
-        # Previously a conversation could get stuck forever in a WAIT_* state
-        # if the admin opened "edit price"/"search"/"broadcast" and then just
-        # navigated away without sending anything or /cancel - the next
-        # unrelated message they sent would get swallowed as if it were the
-        # answer to that stale prompt. Auto-expire after 5 minutes instead.
         conversation_timeout=300,
     )

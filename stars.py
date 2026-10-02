@@ -8,9 +8,6 @@ import oplata
 
 logger = logging.getLogger(__name__)
 
-# Telegram Stars use currency code "XTR". Unlike normal fiat currencies,
-# amounts for XTR are passed as whole Stars (no *100 for "cents" - the
-# smallest unit for XTR is 1 Star).
 STARS_CURRENCY = "XTR"
 
 PERIOD_LABELS = {
@@ -23,10 +20,6 @@ PERIOD_LABELS = {
 
 
 def rub_to_stars(rub_amount: float) -> int:
-    """Converts a RUB price into a whole number of Telegram Stars using the
-    admin-configured rate. Set the right rate for `rub_per_star` yourself in
-    the admin/DB - Telegram's Stars exchange rate isn't fixed and shouldn't
-    be hard-coded here."""
     rate = db.get_or_update_admin_settings('rub_per_star') or 2.0
     stars = math.ceil(float(rub_amount) / float(rate))
     return max(stars, 1)
@@ -59,7 +52,7 @@ async def send_trial_invoice(context: ContextTypes.DEFAULT_TYPE, chat_id: int, s
         title="Пробная подписка на 3 дня",
         description="Разовый пробный доступ на 3 дня. Доступен только один раз и оплачивается только Telegram Stars.",
         payload=build_payload("trial", squad),
-        provider_token="",  # empty for Telegram Stars
+        provider_token="",
         currency=STARS_CURRENCY,
         prices=[LabeledPrice("Пробная подписка (3 дня)", stars_price)],
     )
@@ -67,7 +60,7 @@ async def send_trial_invoice(context: ContextTypes.DEFAULT_TYPE, chat_id: int, s
 
 async def send_subscription_invoice(context: ContextTypes.DEFAULT_TYPE, chat_id: int, squad: str, period: str, rub_cost: float):
     stars_price = rub_to_stars(rub_cost)
-    squad_title = "с обходом белых списков" if squad == "with_wl" else "без обхода"
+    squad_title = "премиум доступ" if squad == "with_wl" else "стандартный доступ"
     period_title = PERIOD_LABELS.get(period, period)
 
     await context.bot.send_invoice(
@@ -121,8 +114,6 @@ async def handle_successful_payment(update: Update, context: ContextTypes.DEFAUL
 
     if data["kind"] == "trial":
         if db.has_used_trial(user.id):
-            # Shouldn't normally happen (pre-checkout already blocks this),
-            # but never grant a second trial no matter what.
             await update.message.reply_text("Пробный период уже был использован ранее.")
             return
 
@@ -137,7 +128,7 @@ async def handle_successful_payment(update: Update, context: ContextTypes.DEFAUL
 
     elif data["kind"] == "sub":
         squad, period = data["a"], data["b"]
-        cost_rub = payment.total_amount  # informational only; actual RUB price already fixed at invoice time
+        cost_rub = payment.total_amount
         success, text, kb = await oplata.process_subscription_purchase(
             user_id=user.id,
             username=user.username or f"user_{user.id}",

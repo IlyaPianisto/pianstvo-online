@@ -40,10 +40,9 @@ def init_db():
         cursor.execute("ALTER TABLE users ADD COLUMN terms_accepted INTEGER DEFAULT 0")
     if "ref_join_bonus_given" not in columns:
         cursor.execute("ALTER TABLE users ADD COLUMN ref_join_bonus_given INTEGER DEFAULT 0")
+    if "is_trial_period" not in columns:
+        cursor.execute("ALTER TABLE users ADD COLUMN is_trial_period INTEGER DEFAULT 0")
 
-    # One row per (chat_id, threshold) reminder already sent for the CURRENT
-    # subscription period - cleared whenever that user's subscription is
-    # extended/created, so the same thresholds can fire again next cycle.
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS expiry_reminders_sent (
             chat_id TEXT NOT NULL,
@@ -55,7 +54,7 @@ def init_db():
 
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS admin_settings (
-            one_gigabyte_cost REAL DEFAULT 1.5,
+            one_gigabyte_cost REAL DEFAULT 2,
             admin_user TEXT NOT NULL DEFAULT "5289269584",
             trial_stars_price INTEGER DEFAULT 1,
             rub_per_star REAL DEFAULT 2.0
@@ -69,10 +68,8 @@ def init_db():
     if "rub_per_star" not in admin_columns:
         cursor.execute("ALTER TABLE admin_settings ADD COLUMN rub_per_star REAL DEFAULT 2.0")
 
-    # Pending/attempted GGSel (Digiseller) purchases, so a returning buyer or
-    # a webhook call can be matched back to what they were trying to buy.
     cursor.execute("""
-        CREATE TABLE IF NOT EXISTS ggsel_orders (
+        CREATE TABLE IF NOT EXISTS platega_orders (
             order_id TEXT PRIMARY KEY,
             chat_id TEXT NOT NULL,
             kind TEXT NOT NULL,
@@ -80,8 +77,9 @@ def init_db():
             period TEXT,
             gb_amount INTEGER,
             cost REAL NOT NULL,
+            payment_method INTEGER,
             status TEXT NOT NULL DEFAULT 'pending',
-            unique_code TEXT,
+            transaction_id TEXT,
             created_at TEXT NOT NULL,
             completed_at TEXT
         )
@@ -90,8 +88,8 @@ def init_db():
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS cost_with_wl (
             three_day_cost INTEGER DEFAULT 20,
-            one_month_cost INTEGER DEFAULT 200,
-            three_month_cost INTEGER DEFAULT 500,
+            one_month_cost INTEGER DEFAULT 250,
+            three_month_cost INTEGER DEFAULT 700,
             six_month_cost INTEGER DEFAULT 1200,
             one_year_cost INTEGER DEFAULT 2200
         )
@@ -100,25 +98,25 @@ def init_db():
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS cost_without_wl (
             three_day_cost INTEGER DEFAULT 10,
-            one_month_cost INTEGER DEFAULT 99,
-            three_month_cost INTEGER DEFAULT 299,
-            six_month_cost INTEGER DEFAULT 550,
-            one_year_cost INTEGER DEFAULT 1000
+            one_month_cost INTEGER DEFAULT 150,
+            three_month_cost INTEGER DEFAULT 400,
+            six_month_cost INTEGER DEFAULT 750,
+            one_year_cost INTEGER DEFAULT 1300
         )
     """)
 
     admin_env = os.getenv("ADMIN_ID", "5289269584")
     cursor.execute("SELECT COUNT(*) FROM admin_settings")
     if cursor.fetchone()[0] == 0:
-        cursor.execute("INSERT INTO admin_settings (one_gigabyte_cost, admin_user) VALUES (1.5, ?)", (admin_env,))
+        cursor.execute("INSERT INTO admin_settings (one_gigabyte_cost, admin_user) VALUES (2, ?)", (admin_env,))
 
     cursor.execute("SELECT COUNT(*) FROM cost_with_wl")
     if cursor.fetchone()[0] == 0:
-        cursor.execute("INSERT INTO cost_with_wl (three_day_cost, one_month_cost, three_month_cost, six_month_cost, one_year_cost) VALUES (20, 200, 500, 1200, 2200)")
+        cursor.execute("INSERT INTO cost_with_wl (three_day_cost, one_month_cost, three_month_cost, six_month_cost, one_year_cost) VALUES (20, 250, 700, 1200, 2200)")
 
     cursor.execute("SELECT COUNT(*) FROM cost_without_wl")
     if cursor.fetchone()[0] == 0:
-        cursor.execute("INSERT INTO cost_without_wl (three_day_cost, one_month_cost, three_month_cost, six_month_cost, one_year_cost) VALUES (10, 99, 299, 550, 1000)")
+        cursor.execute("INSERT INTO cost_without_wl (three_day_cost, one_month_cost, three_month_cost, six_month_cost, one_year_cost) VALUES (10, 150, 400, 750, 1300)")
 
     conn.commit()
     conn.close()
@@ -233,7 +231,6 @@ def get_admin_id() -> str:
 
 
 def has_used_trial(chat_id: str) -> bool:
-    """3-day trial can only ever be bought once per user (and only via Stars)."""
     user = find_user(str(chat_id))
     return bool(user and user.get('trial_used'))
 
@@ -260,10 +257,6 @@ def mark_referral_rewarded(chat_id: str) -> None:
 
 
 def set_user_squad(chat_id: str, squad: str) -> None:
-    """Keeps the local `squad` cache in sync with Remnawave, so the admin
-    panel can show/decide a user's squad without an extra API round trip
-    every time, and so a brand-new grant defaults to the squad the admin
-    last picked for that user."""
     conn = sqlite3.connect(DB_FILE)
     cursor = conn.cursor()
     cursor.execute("UPDATE users SET squad = ? WHERE chat_id = ?", (squad, str(chat_id)))
@@ -297,6 +290,19 @@ def mark_join_bonus_given(chat_id: str) -> None:
     conn.close()
 
 
+def is_trial_period(chat_id: str) -> bool:
+    user = find_user(str(chat_id))
+    return bool(user and user.get('is_trial_period'))
+
+
+def mark_is_trial(chat_id: str, value: bool) -> None:
+    conn = sqlite3.connect(DB_FILE)
+    cursor = conn.cursor()
+    cursor.execute("UPDATE users SET is_trial_period = ? WHERE chat_id = ?", (1 if value else 0, str(chat_id)))
+    conn.commit()
+    conn.close()
+
+
 def has_reminder_sent(chat_id: str, threshold: str) -> bool:
     conn = sqlite3.connect(DB_FILE)
     cursor = conn.cursor()
@@ -321,9 +327,6 @@ def mark_reminder_sent(chat_id: str, threshold: str) -> None:
 
 
 def clear_reminders(chat_id: str) -> None:
-    """Call this whenever a user's subscription is created/extended, so the
-    3d/2d/1d/... reminders can fire again for the new expiry date instead of
-    staying silenced from the previous subscription period."""
     conn = sqlite3.connect(DB_FILE)
     cursor = conn.cursor()
     cursor.execute("DELETE FROM expiry_reminders_sent WHERE chat_id = ?", (str(chat_id),))
@@ -331,37 +334,43 @@ def clear_reminders(chat_id: str) -> None:
     conn.close()
 
 
-def create_ggsel_order(order_id: str, chat_id: str, kind: str, cost: float,
-                        squad: str = None, period: str = None, gb_amount: int = None) -> None:
+def create_platega_order(order_id: str, chat_id: str, kind: str, cost: float, payment_method: int = None,
+                          squad: str = None, period: str = None, gb_amount: int = None) -> None:
     conn = sqlite3.connect(DB_FILE)
     cursor = conn.cursor()
     cursor.execute("""
-        INSERT INTO ggsel_orders (order_id, chat_id, kind, squad, period, gb_amount, cost, status, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?)
-    """, (order_id, str(chat_id), kind, squad, period, gb_amount, cost, datetime.now().isoformat()))
+        INSERT INTO platega_orders (order_id, chat_id, kind, squad, period, gb_amount, cost, payment_method, status, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)
+    """, (order_id, str(chat_id), kind, squad, period, gb_amount, cost, payment_method, datetime.now().isoformat()))
     conn.commit()
     conn.close()
 
 
-def get_ggsel_order(order_id: str) -> dict | None:
+def get_platega_order(order_id: str) -> dict | None:
     conn = sqlite3.connect(DB_FILE)
     conn.row_factory = sqlite3.Row
     cursor = conn.cursor()
-    cursor.execute("SELECT * FROM ggsel_orders WHERE order_id = ?", (order_id,))
+    cursor.execute("SELECT * FROM platega_orders WHERE order_id = ?", (order_id,))
     row = cursor.fetchone()
     conn.close()
     return dict(row) if row else None
 
 
-def mark_ggsel_order_paid(order_id: str, unique_code: str = None) -> bool:
-    """Marks an order as paid, but only if it isn't already - guards against
-    a webhook/redirect firing twice and granting the subscription twice."""
+def set_platega_transaction(order_id: str, transaction_id: str) -> None:
+    conn = sqlite3.connect(DB_FILE)
+    cursor = conn.cursor()
+    cursor.execute("UPDATE platega_orders SET transaction_id = ? WHERE order_id = ?", (transaction_id, order_id))
+    conn.commit()
+    conn.close()
+
+
+def mark_platega_order_paid(order_id: str, transaction_id: str = None) -> bool:
     conn = sqlite3.connect(DB_FILE)
     cursor = conn.cursor()
     cursor.execute("""
-        UPDATE ggsel_orders SET status = 'paid', unique_code = ?, completed_at = ?
+        UPDATE platega_orders SET status = 'paid', transaction_id = COALESCE(?, transaction_id), completed_at = ?
         WHERE order_id = ? AND status = 'pending'
-    """, (unique_code, datetime.now().isoformat(), order_id))
+    """, (transaction_id, datetime.now().isoformat(), order_id))
     conn.commit()
     changed = cursor.rowcount > 0
     conn.close()

@@ -244,7 +244,7 @@ async def create_user(username_tg: str, telegram_id: int, full_name: str, expire
     }
 
     traffic_limit_with_wl = {
-        'three_day': 10 * one_gb,
+        'three_day': 5 * one_gb,
         'one_month': 70 * one_gb,
         'three_month': 70 * one_gb,
         'six_month': 70 * one_gb,
@@ -260,7 +260,6 @@ async def create_user(username_tg: str, telegram_id: int, full_name: str, expire
         return None
 
     squad_name = _resolve_squad_name(squad)
-    # "Без обхода белых списков" -> без лимита трафика (0 = безлимит в Remnawave)
     traffic_limit_bytes = 0 if squad_name == "without_wl" else traffic_limit_with_wl[expire]
 
     base_name = (username_tg or f"user_{telegram_id}").lstrip("@")
@@ -275,7 +274,7 @@ async def create_user(username_tg: str, telegram_id: int, full_name: str, expire
         hwid_device_limit=0,
         traffic_limit_bytes=traffic_limit_bytes,
         traffic_limit_strategy="MONTH",
-        description=f"{full_name} (@{base_name} / ID: {telegram_id})",
+        description="",
     )
 
     try:

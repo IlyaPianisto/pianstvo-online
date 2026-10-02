@@ -5,9 +5,9 @@ import remna_control as rm
 
 logger = logging.getLogger(__name__)
 
-# Referral bonus: 3 days of subscription for the referrer per "month" the
-# referred user bought (so 1 month -> 3 days, 3 months -> 9, etc.), rewarded
-# on every purchase (not just the first).
+# Referral bonus, scaled by period bought (1 month -> 3 days, 3 months -> 9,
+# etc.) - the same amount goes to both the referrer and the referred user,
+# once, on the referred user's first purchase only.
 REFERRAL_BONUS_DAYS = {
     'one_month': 3,
     'three_month': 9,
@@ -17,33 +17,38 @@ REFERRAL_BONUS_DAYS = {
 REFERRAL_BONUS_DAYS_DEFAULT = 3
 
 
-async def grant_referral_join_bonus(user_id: int, username: str, full_name: str, squad: str = "with_wl") -> bool:
-    """Gives the REFERRED user (the one who followed a referral link) their
-    own +3 days, once, the first time they start the bot via that link -
-    separate from and in addition to the referrer's per-purchase bonus."""
+async def _reward_referred_user(user_id: int, period: str) -> None:
+    """The referred user's own bonus: on their first successful subscription
+    purchase, they get the same number of days as their referrer gets for
+    that same purchase (see REFERRAL_BONUS_DAYS). One-time, tracked via
+    ref_join_bonus_given."""
     if db.has_join_bonus(user_id):
-        return False
+        return
 
-    remna_user = await rm.get_user(user_id)
-    if remna_user:
-        success = await rm.extend_user_by_days(user_id, 3)
-    else:
-        res = await rm.create_user(username, user_id, full_name, 'three_day', squad)
-        success = bool(res)
-        if res:
-            db.save_remna_info(str(user_id), rm.user_pk(res), res.username)
-            db.set_user_squad(str(user_id), rm.resolve_squad_name(squad))
+    u_info = db.get_user_info(str(user_id))
+    if not u_info or not u_info.get('referrer_id'):
+        return
 
-    if success:
-        db.mark_join_bonus_given(user_id)
-        db.clear_reminders(str(user_id))
-    return success
+    bonus_days = REFERRAL_BONUS_DAYS.get(period, REFERRAL_BONUS_DAYS_DEFAULT)
+
+    try:
+        rewarded = await rm.extend_user_by_days(user_id, bonus_days)
+        if rewarded:
+            db.mark_join_bonus_given(user_id)
+            db.clear_reminders(str(user_id))
+        else:
+            logger.error(f"Не удалось начислить бонус приглашённому {user_id}")
+    except Exception as e:
+        logger.error(f"Ошибка при начислении бонуса приглашённому {user_id}: {e}")
 
 
 async def _reward_referrer(user_id: int, period: str) -> None:
     """Rewards the referrer every time the referred user (user_id) makes a
     subscription purchase - the amount scales with how long a period they
     bought (3 days of bonus per "month" of subscription)."""
+    if db.is_referral_rewarded(user_id):
+        return
+
     u_info = db.get_user_info(str(user_id))
     ref_id = u_info.get('referrer_id') if u_info else None
     if not ref_id:
@@ -70,6 +75,7 @@ async def _reward_referrer(user_id: int, period: str) -> None:
                     await rm.extend_user_by_days(ref_id, extra_days)
 
         if rewarded:
+            db.mark_referral_rewarded(user_id)
             db.clear_reminders(str(ref_id))
         else:
             logger.error(f"Не удалось начислить реферальный бонус пригласившему {ref_id}")
@@ -100,13 +106,15 @@ async def process_subscription_purchase(user_id: int, username: str, full_name: 
         db.money_insert(str(user_id), cost)
         db.set_user_squad(str(user_id), rm.resolve_squad_name(squad))
         db.clear_reminders(str(user_id))
+        db.mark_is_trial(str(user_id), False)
         await _reward_referrer(user_id, period)
+        await _reward_referred_user(user_id, period)
 
         text = (
             "✅ <b>Оплата прошла успешно!</b>\n\n"
-            f"Ваша подписка активна!\n"
+            f"Твоя подписка активна!\n"
             f"<b>Ссылка подключения:</b>\n<code>{sub_url}</code>\n\n"
-            "Скопируйте ссылку и вставьте в приложение (V2rayN, Happ, Streisand, Shadowrocket и др.)."
+            "Перейди по ссылке для получения инструкций по установке!"
         )
         kb = InlineKeyboardMarkup([
             [InlineKeyboardButton("Моя подписка", callback_data="menu:connect_user")],
@@ -146,10 +154,11 @@ async def process_trial_purchase(user_id: int, username: str, full_name: str, sq
         db.mark_trial_used(user_id)
         db.set_user_squad(str(user_id), rm.resolve_squad_name(squad))
         db.clear_reminders(str(user_id))
+        db.mark_is_trial(str(user_id), True)
         text = (
             "🎁 <b>Пробный период активирован!</b>\n\n"
             f"Доступ на 3 дня активен.\n"
-            f"<b>Ссылка подключения:</b>\n<code>{sub_url}</code>\n\n"
+            f"<b>Ссылка со всеми инструкциями по подключению:</b>\n<code>{sub_url}</code>\n\n"
             "Это разовый пробный период - повторно получить его будет нельзя."
         )
         kb = InlineKeyboardMarkup([
@@ -168,7 +177,7 @@ async def process_traffic_purchase(user_id: int, gb_amount: int) -> tuple[bool, 
 
     if not remna_user or remna_user.status != "ACTIVE":
         text = (
-            "⚠️ <b>У вас нет активной подписки VPN!</b>\n\n"
+            "⚠️ <b>У тебя нет активной подписки VPN!</b>\n\n"
             "Докупка трафика доступна только при наличии активной подписки."
         )
         kb = InlineKeyboardMarkup([
@@ -179,7 +188,7 @@ async def process_traffic_purchase(user_id: int, gb_amount: int) -> tuple[bool, 
 
     if rm.is_unlimited_squad(remna_user):
         text = (
-            "✨ <b>У вас уже безлимитный трафик</b>\n\n"
+            "✨ <b>У тебя уже безлимитный трафик</b>\n\n"
             "Тариф «без обхода белых списков» не имеет ограничения по трафику - "
             "докупать дополнительные гигабайты не требуется."
         )
