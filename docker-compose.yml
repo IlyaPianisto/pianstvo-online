@@ -1,0 +1,34 @@
+services:
+  bot:
+    build: .
+    container_name: pianstvo-bot
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      # Persistent SQLite file lives on the mounted volume below, not inside
+      # the container's writable layer (which would be lost on rebuild).
+      DB_FILE: /app/data/database.db
+      PLATEGA_SERVER_HOST: 0.0.0.0
+      PLATEGA_SERVER_PORT: 8080
+    volumes:
+      - ./data:/app/data
+    # No "ports:" here on purpose - Remnawave's own nginx/Caddy container
+    # already sits on this same Docker network and reaches the bot directly
+    # by container name (pianstvo-bot:8080), the same way it reaches the
+    # panel. Nothing needs to be exposed on the host at all.
+    networks:
+      - remnawave-network
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  remnawave-network:
+    # This network already exists (created by the Remnawave install) -
+    # "external: true" means "join it", not "create a new one". Check the
+    # real name first with `docker network ls` and change it below if it's
+    # not literally "remnawave-network" on your server.
+    external: true
